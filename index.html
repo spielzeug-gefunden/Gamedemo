@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Manrope:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=sum-stack-2" />
+  <link rel="stylesheet" href="./styles.css?v=matches-1" />
   <script src="./names.js"></script>
 </head>
 <body>
@@ -133,7 +133,7 @@
       <h2 id="stats-title">Statistik</h2>
       <p class="stats-lede">Lokal im Browser (IndexedDB) – nur auf diesem Gerät.</p>
       <div class="stats-tabs" role="tablist">
-        <button type="button" class="stats-tab active" id="stats-tab-players" role="tab" aria-selected="true">Spieler</button>
+        <button type="button" class="stats-tab active" id="stats-tab-players" role="tab" aria-selected="true">Begegnungen</button>
         <button type="button" class="stats-tab" id="stats-tab-games" role="tab" aria-selected="false">Verlauf</button>
       </div>
       <div class="stats-scroll" id="stats-panel-players" role="tabpanel"></div>
@@ -179,10 +179,15 @@
     const MAX_PLAYERS = 8;
     const WINNING_SCORE = 6000;
     const LEADER_PENALTY = 1000;
-    const PENALTY_MARK = "↓";
+    const PENALTY_MARK = "↑";
     const STATS_GAMES_LIMIT = 200;
 
-    /** @typedef {{ kind: 'round' | 'penalty', values: (number|null)[], sealed?: boolean }} ScoreRow */
+    /**
+     * Abzugszeilen (kind 'penalty') stehen direkt unter der Runde, in der ± gespielt wurde,
+     * und zählen nicht als eigene Runde. `from` = Spieler, der ± ausgelöst hat.
+     * `sealed` nur noch für alte Sessions (±-Zeile mit +1000/−1000 in einer Zeile).
+     * @typedef {{ kind: 'round' | 'penalty', values: (number|null)[], sealed?: boolean, from?: number }} ScoreRow
+     */
     /** @typedef {{ names: string[], rows: ScoreRow[], active: number, input: string, marked: number, hasMarked: boolean, edit: null | { row: number, player: number }, flipView: boolean, winner: number | null, winDismissed: boolean, statsArchived?: boolean }} Session */
     /** @typedef {{ key: string, displayName: string, wins: number, losses: number, games: number, totalPoints: number, bestScore: number|null, worstScore: number|null, lastPlayedAt: number }} PlayerStat */
     /** @typedef {{ id: string, endedAt: number, names: string[], winnerIndex: number|null, winnerName: string|null, scores: number[], rows: ScoreRow[], winningScore: number }} ArchivedGame */
@@ -239,6 +244,8 @@
     let statsTab = "players";
     /** @type {string | null} */
     let statsExpandedGameId = null;
+    /** @type {string | null} */
+    let statsExpandedMatchKey = null;
 
     /** @type {BeforeInstallPromptEvent | null} */
     let deferredInstallPrompt = null;
@@ -329,6 +336,7 @@
         /** @type {ScoreRow} */
         const copy = { kind: row.kind, values: row.values.slice() };
         if (row.sealed) copy.sealed = true;
+        if (Number.isInteger(row.from)) copy.from = row.from;
         return copy;
       });
     }
@@ -416,6 +424,69 @@
       return rows.sort((a, b) => b.wins - a.wins || b.totalPoints - a.totalPoints || a.displayName.localeCompare(b.displayName, "de"));
     }
 
+    async function listAllGames() {
+      const db = await getStatsDb();
+      const tx = db.transaction("games", "readonly");
+      const games = /** @type {ArchivedGame[]} */ (await idbRequest(tx.objectStore("games").getAll()));
+      await idbTransactionDone(tx);
+      return games.sort((a, b) => b.endedAt - a.endedAt);
+    }
+
+    /** Schlüssel einer Begegnung: gleiche Spieler (unabhängig von Reihenfolge/Schreibweise). */
+    function matchKeyFromNames(names) {
+      return names
+        .map(normalizePlayerKey)
+        .sort((a, b) => a.localeCompare(b, "de"))
+        .join("\u001f");
+    }
+
+    /**
+     * Gruppiert archivierte Partien nach Spielerkonstellation (A–B ist unabhängig von A–C).
+     * Wird aus dem games-Store berechnet, dadurch zählen auch alle bisherigen Partien.
+     * @param {ArchivedGame[]} games  neueste zuerst
+     */
+    function groupGamesByMatch(games) {
+      /** @type {Map<string, { key: string, games: ArchivedGame[], lastPlayedAt: number, players: Map<string, { key: string, displayName: string, wins: number, losses: number, games: number, totalPoints: number, bestScore: number|null }> }>} */
+      const groups = new Map();
+      for (const game of games) {
+        if (!game || !Array.isArray(game.names) || !game.names.length) continue;
+        const key = matchKeyFromNames(game.names);
+        let group = groups.get(key);
+        if (!group) {
+          group = { key, games: [], lastPlayedAt: game.endedAt, players: new Map() };
+          groups.set(key, group);
+        }
+        group.games.push(game);
+        game.names.forEach((name, i) => {
+          const pKey = normalizePlayerKey(name);
+          let p = group.players.get(pKey);
+          if (!p) {
+            // neueste Schreibweise gewinnt (games kommen neueste zuerst)
+            p = { key: pKey, displayName: name, wins: 0, losses: 0, games: 0, totalPoints: 0, bestScore: null };
+            group.players.set(pKey, p);
+          }
+          const score = Number(game.scores && game.scores[i]) || 0;
+          p.games += 1;
+          p.totalPoints += score;
+          if (p.bestScore == null || score > p.bestScore) p.bestScore = score;
+          if (Number.isInteger(game.winnerIndex)) {
+            if (game.winnerIndex === i) p.wins += 1;
+            else p.losses += 1;
+          }
+        });
+      }
+      return Array.from(groups.values())
+        .map((group) => ({
+          key: group.key,
+          games: group.games,
+          lastPlayedAt: group.lastPlayedAt,
+          players: Array.from(group.players.values()).sort(
+            (a, b) => b.wins - a.wins || b.totalPoints - a.totalPoints || a.displayName.localeCompare(b.displayName, "de")
+          ),
+        }))
+        .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
+    }
+
     async function listArchivedGames(limit = STATS_GAMES_LIMIT) {
       const db = await getStatsDb();
       const tx = db.transaction("games", "readonly");
@@ -493,6 +564,9 @@
           /** @type {ScoreRow} */
           const normalized = { kind: row.kind, values };
           if (row.sealed) normalized.sealed = true;
+          if (row.kind === "penalty" && Number.isInteger(row.from) && row.from >= 0 && row.from < playerCount) {
+            normalized.from = row.from;
+          }
           return normalized;
         })
         .filter(Boolean);
@@ -593,9 +667,22 @@
       return session.active;
     }
 
-    function applyViewportFlip() {
+    function isViewportFlipped() {
       // Gegenüber: ungerade Spielerindizes (1, 3, 5…) drehen
-      const shouldFlip = Boolean(session && session.flipView && facingPlayer() % 2 === 1);
+      return Boolean(session && session.flipView && facingPlayer() % 2 === 1);
+    }
+
+    /**
+     * Reihenfolge der Spalten im DOM. Ist die Ansicht um 180° gedreht, werden die
+     * Spalten umgekehrt, damit jeder Spieler auf derselben Bildschirmseite bleibt.
+     */
+    function columnOrder() {
+      const order = session.names.map((_, i) => i);
+      return isViewportFlipped() ? order.reverse() : order;
+    }
+
+    function applyViewportFlip() {
+      const shouldFlip = isViewportFlipped();
       els.viewport.classList.toggle("flipped", shouldFlip);
       els.menuFlip.setAttribute("aria-checked", session && session.flipView ? "true" : "false");
     }
@@ -801,19 +888,19 @@
 
     function renderTable() {
       const highlight = facingPlayer();
-      const playerCount = session.names.length;
       const draft = draftTarget();
       const sums = totals();
       const dualSum = Boolean(session.flipView);
+      const order = columnOrder();
 
       els.table.classList.toggle("flip-sums", dualSum);
 
       els.thead.innerHTML = `<tr>
         <th class="round">Rd.</th>
-        ${session.names
+        ${order
           .map(
-            (name, i) =>
-              `<th class="player-name${i === highlight ? " active" : ""}">${escapeHtml(name)}</th>`
+            (i) =>
+              `<th class="player-name${i === highlight ? " active" : ""}">${escapeHtml(session.names[i])}</th>`
           )
           .join("")}
       </tr>`;
@@ -823,7 +910,7 @@
         const row = session.rows[r];
         const penalty = row.kind === "penalty";
         const cells = [];
-        for (let p = 0; p < playerCount; p++) {
+        for (const p of order) {
           const cell = cellDisplay(r, p, row);
           const classes = [
             "score-cell",
@@ -840,8 +927,12 @@
               : "";
           cells.push(`<td class="${classes}"${attrs}>${escapeHtml(cell.value)}</td>`);
         }
+        const penaltyTitle =
+          penalty && Number.isInteger(row.from) && session.names[row.from] != null
+            ? `Abzug durch ± von ${escapeHtml(session.names[row.from])} (gehört zur Runde darüber)`
+            : "Punktabzug";
         const label = penalty
-          ? `<td class="round penalty-mark" title="Punktabzug">${PENALTY_MARK}</td>`
+          ? `<td class="round penalty-mark" title="${penaltyTitle}">${PENALTY_MARK}</td>`
           : `<td class="round">${roundLabelNumber(r)}</td>`;
         htmlRows.push(
           `<tr class="${penalty ? "penalty-row" : "round-row"}">${label}${cells.join("")}</tr>`
@@ -850,7 +941,7 @@
 
       if (draft && draft.virtual) {
         const cells = [];
-        for (let p = 0; p < playerCount; p++) {
+        for (const p of order) {
           if (p === session.active) {
             const display = inputDisplay();
             const empty = display === "·";
@@ -877,7 +968,7 @@
 
       els.tfoot.innerHTML = `<tr class="${dualSum ? "sum-dual-row" : ""}">
         ${sumLabel}
-        ${sums.map((sum, i) => sumCellHtml(sum, { dual: dualSum, active: i === highlight })).join("")}
+        ${order.map((i) => sumCellHtml(sums[i], { dual: dualSum, active: i === highlight })).join("")}
       </tr>`;
 
       const scroll = els.table.closest(".table-scroll");
@@ -1305,7 +1396,8 @@
       }
 
       const last = session.rows[session.rows.length - 1];
-      if (last.kind === "penalty") {
+      // Alte Sessions: Abzugszeile ohne Zuordnung einfach entfernen
+      if (last.kind === "penalty" && !Number.isInteger(last.from)) {
         session.rows.pop();
         session.input = "";
         clearMarked();
@@ -1338,6 +1430,16 @@
       for (let i = session.rows.length - 1; i >= 0; i--) {
         const row = session.rows[i];
         if (row.kind !== "round" || row.sealed || row.values[prev] == null) continue;
+        // Zugehörige ±-Abzugszeile(n) direkt unter dieser Runde mit entfernen
+        let removedPenalty = false;
+        for (let j = i + 1; j < session.rows.length && session.rows[j].kind === "penalty"; ) {
+          if (session.rows[j].from === prev) {
+            session.rows.splice(j, 1);
+            removedPenalty = true;
+          } else {
+            j++;
+          }
+        }
         row.values[prev] = null;
         if (row.values.every((value) => value == null)) session.rows.splice(i, 1);
         session.active = prev;
@@ -1346,7 +1448,7 @@
         applyWinner(null, false);
         saveSession();
         renderAll();
-        showToast("Letzter Eintrag gelöscht");
+        showToast(removedPenalty ? "±-Zug gelöscht" : "Letzter Eintrag gelöscht");
         return;
       }
       showToast("Nichts zum Löschen");
@@ -1354,19 +1456,35 @@
 
     function tuttoLeaderSwap() {
       if (!session || session.edit) return;
+      const target = draftTarget();
+      if (!target) return;
       const targets = penaltyTargets();
-      const values = emptyValues(session.names.length);
       const scorer = session.active;
-      values[scorer] = LEADER_PENALTY;
+      const penaltyValues = emptyValues(session.names.length);
       const applied = [];
       for (const index of targets) {
         const amount = Math.min(LEADER_PENALTY, Math.max(0, playerTotal(index)));
         if (amount > 0) {
-          values[index] = -amount;
+          penaltyValues[index] = -amount;
           applied.push({ index, amount });
         }
       }
-      session.rows.push({ kind: "round", values, sealed: true });
+      // +1000 ist der normale Rundeneintrag des Spielers
+      let roundIndex = target.rowIndex;
+      if (target.virtual) {
+        const values = emptyValues(session.names.length);
+        values[scorer] = LEADER_PENALTY;
+        session.rows.push({ kind: "round", values });
+        roundIndex = session.rows.length - 1;
+      } else {
+        session.rows[roundIndex].values[scorer] = LEADER_PENALTY;
+      }
+      // Abzug als eigene Zeile direkt unter der Runde (hinter evtl. vorhandenen Abzügen)
+      if (applied.length) {
+        let insertAt = roundIndex + 1;
+        while (insertAt < session.rows.length && session.rows[insertAt].kind === "penalty") insertAt++;
+        session.rows.splice(insertAt, 0, { kind: "penalty", values: penaltyValues, from: scorer });
+      }
       const reached = playerTotal(scorer) >= WINNING_SCORE;
       applyWinner(scorer, reached);
       session.active = (session.active + 1) % session.names.length;
@@ -1422,38 +1540,52 @@
       els.statsPanelGames.hidden = playersActive;
     }
 
-    function renderPlayersStatsPanel(players) {
-      if (!players.length) {
+    function renderMatchesStatsPanel(matches) {
+      if (!matches.length) {
         els.statsPanelPlayers.innerHTML = `<p class="stats-empty">Noch keine Spiele gespeichert.</p>`;
         return;
       }
-      els.statsPanelPlayers.innerHTML = `
-        <table class="stats-table">
-          <thead>
-            <tr>
-              <th>Spieler</th>
-              <th>S</th>
-              <th>N</th>
-              <th>Sp.</th>
-              <th>Σ</th>
-              <th>Best</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${players
-              .map(
-                (p) => `<tr>
-              <td class="stats-name">${escapeHtml(p.displayName)}</td>
-              <td>${p.wins}</td>
-              <td>${p.losses}</td>
-              <td>${p.games}</td>
-              <td>${escapeHtml(formatScore(p.totalPoints))}</td>
-              <td>${p.bestScore == null ? "–" : escapeHtml(formatScore(p.bestScore))}</td>
-            </tr>`
-              )
-              .join("")}
-          </tbody>
-        </table>`;
+      els.statsPanelPlayers.innerHTML = matches
+        .map((match) => {
+          const expanded = statsExpandedMatchKey === match.key;
+          const title = match.players.map((p) => escapeHtml(p.displayName)).join(" vs. ");
+          const count = match.games.length;
+          const games = expanded
+            ? `<div class="stats-match-games">${match.games.map(renderGameCard).join("")}</div>`
+            : "";
+          return `<section class="stats-match" data-match-key="${escapeHtml(match.key)}">
+            <button type="button" class="stats-match-head" data-match-toggle="1" aria-expanded="${expanded}">
+              <span class="stats-match-title">${title}</span>
+              <span class="stats-match-meta">${count} ${count === 1 ? "Spiel" : "Spiele"} · ${escapeHtml(formatStatsDate(match.lastPlayedAt))} ${expanded ? "▴" : "▾"}</span>
+            </button>
+            <table class="stats-table">
+              <thead>
+                <tr>
+                  <th>Spieler</th>
+                  <th>S</th>
+                  <th>N</th>
+                  <th>Σ</th>
+                  <th>Best</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${match.players
+                  .map(
+                    (p) => `<tr>
+                  <td class="stats-name">${escapeHtml(p.displayName)}</td>
+                  <td>${p.wins}</td>
+                  <td>${p.losses}</td>
+                  <td>${escapeHtml(formatScore(p.totalPoints))}</td>
+                  <td>${p.bestScore == null ? "–" : escapeHtml(formatScore(p.bestScore))}</td>
+                </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+            ${games}
+          </section>`;
+        })
+        .join("");
     }
 
     function renderGamesStatsPanel(games) {
@@ -1461,8 +1593,10 @@
         els.statsPanelGames.innerHTML = `<p class="stats-empty">Noch kein Verlauf.</p>`;
         return;
       }
-      els.statsPanelGames.innerHTML = games
-        .map((game) => {
+      els.statsPanelGames.innerHTML = games.map(renderGameCard).join("");
+    }
+
+    function renderGameCard(game) {
           const expanded = statsExpandedGameId === game.id;
           const winner =
             game.winnerName != null
@@ -1501,15 +1635,13 @@
             <span class="stats-game-scores">${scoreLine}</span>
             ${detail}
           </button>`;
-        })
-        .join("");
     }
 
     async function refreshStatsPanels() {
       try {
-        const [players, games] = await Promise.all([listPlayerStats(), listArchivedGames()]);
-        renderPlayersStatsPanel(players);
-        renderGamesStatsPanel(games);
+        const allGames = await listAllGames();
+        renderMatchesStatsPanel(groupGamesByMatch(allGames));
+        renderGamesStatsPanel(allGames.slice(0, STATS_GAMES_LIMIT));
       } catch (err) {
         console.warn(err);
         els.statsPanelPlayers.innerHTML = `<p class="stats-empty">Statistik nicht verfügbar.</p>`;
@@ -1527,6 +1659,7 @@
     function closeStats() {
       els.statsOverlay.classList.remove("open");
       statsExpandedGameId = null;
+      statsExpandedMatchKey = null;
     }
 
     // Setup interactions
@@ -1783,6 +1916,22 @@
       if (!btn) return;
       const id = btn.dataset.gameId;
       statsExpandedGameId = statsExpandedGameId === id ? null : id;
+      refreshStatsPanels();
+    });
+    els.statsPanelPlayers.addEventListener("click", (event) => {
+      const gameBtn = event.target.closest("button.stats-game[data-game-id]");
+      if (gameBtn) {
+        const id = gameBtn.dataset.gameId;
+        statsExpandedGameId = statsExpandedGameId === id ? null : id;
+        refreshStatsPanels();
+        return;
+      }
+      const toggle = event.target.closest("button[data-match-toggle]");
+      if (!toggle) return;
+      const section = toggle.closest("[data-match-key]");
+      if (!section) return;
+      const key = section.dataset.matchKey;
+      statsExpandedMatchKey = statsExpandedMatchKey === key ? null : key;
       refreshStatsPanels();
     });
     els.statsOverlay.addEventListener("click", (event) => {

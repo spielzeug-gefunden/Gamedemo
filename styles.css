@@ -473,10 +473,11 @@ table.scores {
 .scores th {
   position: sticky;
   top: 0;
-  background: rgba(12, 36, 36, 0.96);
+  /* deckend, damit hochgescrollte Einträge nicht durchscheinen */
+  background: rgb(12, 36, 36);
   font-size: 0.9rem;
   font-weight: 700;
-  z-index: 1;
+  z-index: 4;
 }
 
 .scores th.player-name {
@@ -485,7 +486,8 @@ table.scores {
 }
 
 .scores th.player-name.active {
-  background: rgba(217, 177, 90, 0.42);
+  /* Highlight-Farbe auf deckendem Grund (sonst scheinen Zeilen durch) */
+  background: linear-gradient(rgba(217, 177, 90, 0.42), rgba(217, 177, 90, 0.42)), rgb(12, 36, 36);
   color: #fff8e6;
   box-shadow: inset 0 -3px 0 var(--accent);
 }
@@ -502,14 +504,20 @@ table.scores {
   z-index: 2;
 }
 
-.scores th.round { z-index: 3; }
+.scores th.round { z-index: 5; }
 
 .scores tr.penalty-row td {
   background: rgba(217, 177, 90, 0.08);
 }
 
+.scores tr.penalty-row td {
+  padding-top: 5px;
+  padding-bottom: 5px;
+  font-size: 0.88rem;
+}
+
 .scores tr.penalty-row td.round {
-  background: rgba(24, 40, 36, 0.96);
+  background: rgb(24, 40, 36);
 }
 
 .scores td.round.penalty-mark {
@@ -546,7 +554,8 @@ table.scores {
 .scores tfoot td {
   position: sticky;
   bottom: 0;
-  background: rgba(12, 36, 36, 0.96);
+  background: rgb(12, 36, 36);
+  z-index: 4;
   font-family: "IBM Plex Mono", ui-monospace, monospace;
   font-weight: 700;
   font-size: 1.1rem;
@@ -554,14 +563,14 @@ table.scores {
   border-top: 1px solid rgba(255, 255, 255, 0.18);
 }
 
-.scores tfoot td.round { z-index: 3; }
+.scores tfoot td.round { z-index: 5; }
 
 /* Gedrehter Modus: in jeder Σ-Zelle oben gedreht, unten normal */
 .scores.flip-sums tfoot tr.sum-dual-row td {
   padding: 5px 8px;
   vertical-align: middle;
   border-top: 1px solid rgba(217, 177, 90, 0.4);
-  background: rgba(14, 38, 36, 0.98);
+  background: rgb(14, 38, 36);
 }
 
 .scores.flip-sums tfoot td.sum-stack {
@@ -598,7 +607,7 @@ table.scores {
 }
 
 .scores.flip-sums tfoot td.active-sum {
-  background: rgba(217, 177, 90, 0.28);
+  background: linear-gradient(rgba(217, 177, 90, 0.28), rgba(217, 177, 90, 0.28)), rgb(14, 38, 36);
   color: #fff8e6;
   box-shadow: inset 0 0 0 1px rgba(217, 177, 90, 0.45);
 }
@@ -1020,3 +1029,47 @@ table.scores {
 }
 
 .win-actions .btn-primary { width: 100%; }
+
+/* Statistik: Begegnungen (gleiche Spielerkonstellation) */
+.stats-match {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  padding: 10px 12px 6px;
+  margin-bottom: 10px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.stats-match-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stats-match-title {
+  font-weight: 700;
+  color: #f0e2b8;
+  font-size: 0.9rem;
+}
+
+.stats-match-meta {
+  font-size: 0.75rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.stats-match .stats-table { margin-top: 6px; }
+.stats-match .stats-table th { position: static; background: none; }
+.stats-match .stats-table tr:last-child td { border-bottom: 0; }
+
+.stats-match-games {
+  margin-top: 8px;
+}
