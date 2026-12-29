@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Manrope:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=slide-1" />
+  <link rel="stylesheet" href="./styles.css?v=stats-2" />
   <script src="./names.js"></script>
 </head>
 <body>
@@ -46,8 +46,19 @@
           <p class="lede">Namen eingeben, Reihenfolge per Ziehen ändern – die Session bleibt auf diesem Gerät.</p>
           <form id="setup-form" class="setup-form">
             <div class="setup-scroll">
+              <div class="backup-reminder" id="backup-reminder" hidden>
+                <p id="backup-reminder-text"></p>
+                <div class="backup-reminder-actions">
+                  <button type="button" id="backup-reminder-open">Zur Sicherung</button>
+                  <button type="button" id="backup-reminder-later">Später</button>
+                </div>
+              </div>
               <div class="players-list" id="players-list"></div>
               <button class="btn-add" id="btn-add-player" type="button">+ Spieler hinzufügen</button>
+              <div class="name-suggestions" id="name-suggestions" hidden>
+                <p>Bekannte Spieler</p>
+                <div class="name-chips" id="name-chips"></div>
+              </div>
             </div>
             <div class="setup-actions">
               <button class="btn-primary" type="submit">Spiel starten</button>
@@ -131,7 +142,7 @@
   <div class="overlay" id="stats-overlay" role="dialog" aria-modal="true" aria-labelledby="stats-title">
     <div class="glass dialog dialog-stats">
       <h2 id="stats-title">Statistik</h2>
-      <p class="stats-lede">Lokal im Browser (IndexedDB) – nur auf diesem Gerät.</p>
+      <p class="stats-lede">Lokal im Browser (IndexedDB) – nur auf diesem Gerät. <span id="stats-backup-info"></span></p>
       <div class="stats-tabs" role="tablist">
         <button type="button" class="stats-tab active" id="stats-tab-players" role="tab" aria-selected="true">Begegnungen</button>
         <button type="button" class="stats-tab" id="stats-tab-games" role="tab" aria-selected="false">Verlauf</button>
@@ -177,6 +188,15 @@
   <script>
     const COOKIE_NAME = "punktestand_session";
     const COOKIE_DAYS = 30;
+    const SESSION_KEY = "punktestand_session";
+    const LAST_BACKUP_KEY = "punktestand_last_backup";
+    const BACKUP_SNOOZE_KEY = "punktestand_backup_snooze";
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const BACKUP_REMIND_DAYS = 30;
+    const BACKUP_SNOOZE_DAYS = 7;
+    const NAME_SUGGESTION_LIMIT = 12;
+    /** Linienfarben der Verlaufskurve: feste Reihenfolge, auf Farbfehlsichtigkeit geprüft */
+    const SERIES_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
     const VIEW_COOKIE_NAME = "punktestand_view";
     const IDB_NAME = "punktestand_db";
     const IDB_VERSION = 1;
@@ -198,7 +218,7 @@
      * @typedef {{ kind: 'round' | 'penalty', values: (number|null)[], sealed?: boolean, from?: number }} ScoreRow
      */
     /** @typedef {{ names: string[], rows: ScoreRow[], active: number, input: string, marked: number, hasMarked: boolean, edit: null | { row: number, player: number }, flipView: boolean, flipped: boolean[], winner: number | null, winDismissed: boolean, statsArchived?: boolean }} Session */
-    /** @typedef {{ key: string, displayName: string, wins: number, losses: number, games: number, totalPoints: number, bestScore: number|null, worstScore: number|null, lastPlayedAt: number }} PlayerStat */
+    /** @typedef {{ key: string, displayName: string, wins: number, losses: number, games: number, totalPoints: number, bestScore: number|null, streak: number, turns: number, turnPoints: number, bestTurn: number|null, nieten: number }} PlayerStat */
     /** @typedef {{ id: string, endedAt: number, names: string[], winnerIndex: number|null, winnerName: string|null, scores: number[], rows: ScoreRow[], winningScore: number }} ArchivedGame */
 
     const els = {
@@ -208,6 +228,13 @@
       form: document.getElementById("setup-form"),
       playersList: document.getElementById("players-list"),
       btnAddPlayer: document.getElementById("btn-add-player"),
+      nameSuggestions: document.getElementById("name-suggestions"),
+      nameChips: document.getElementById("name-chips"),
+      backupReminder: document.getElementById("backup-reminder"),
+      backupReminderText: document.getElementById("backup-reminder-text"),
+      backupReminderOpen: document.getElementById("backup-reminder-open"),
+      backupReminderLater: document.getElementById("backup-reminder-later"),
+      statsBackupInfo: document.getElementById("stats-backup-info"),
       topbar: document.querySelector("#screen-play .topbar"),
       tablePanel: document.querySelector("#screen-play .table-panel"),
       keypadPanel: document.querySelector("#screen-play .keypad-panel"),
@@ -276,6 +303,8 @@
     let session = null;
     /** @type {string[]} */
     let setupNames = ["", ""];
+    /** Namen aus gespeicherten Partien, zuletzt gespielte zuerst @type {string[]} */
+    let knownNames = [];
     let toastTimer = 0;
     /** Aktuell gezeigte Ausrichtung; hinkt der gewünschten während der Animation hinterher. */
     let shownFlipped = false;
@@ -301,6 +330,31 @@
 
     function deleteCookie(name) {
       document.cookie = `${encodeURIComponent(name)}=; Max-Age=0; Path=/; SameSite=Lax`;
+    }
+
+    function storageGet(key) {
+      try {
+        return localStorage.getItem(key);
+      } catch {
+        return null;
+      }
+    }
+
+    function storageSet(key, value) {
+      try {
+        localStorage.setItem(key, value);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function storageRemove(key) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        /* ignore */
+      }
     }
 
     function idbRequest(req) {
@@ -367,7 +421,7 @@
     }
 
     /**
-     * Speichert die aktuelle Session in IndexedDB und aktualisiert Spieler-Aggregate.
+     * Speichert die aktuelle Session in IndexedDB; alle Kennzahlen werden daraus berechnet.
      * Nur einmal pro Session; leere Partien werden ignoriert.
      */
     async function archiveCurrentSession() {
@@ -392,61 +446,10 @@
       };
 
       const db = await getStatsDb();
-      const readTx = db.transaction("players", "readonly");
-      const playerStore = readTx.objectStore("players");
-      const getReqs = names.map((name) => idbRequest(playerStore.get(normalizePlayerKey(name))));
-      const [existingList] = await Promise.all([Promise.all(getReqs), idbTransactionDone(readTx)]);
-
-      /** @type {PlayerStat[]} */
-      const playerUpdates = names.map((displayName, i) => {
-        const key = normalizePlayerKey(displayName);
-        const score = scores[i];
-        const prev = existingList[i] || {
-          key,
-          displayName,
-          wins: 0,
-          losses: 0,
-          games: 0,
-          totalPoints: 0,
-          bestScore: null,
-          worstScore: null,
-          lastPlayedAt: 0,
-        };
-        /** @type {PlayerStat} */
-        const next = {
-          key,
-          displayName,
-          wins: prev.wins,
-          losses: prev.losses,
-          games: prev.games + 1,
-          totalPoints: prev.totalPoints + score,
-          bestScore: prev.bestScore == null || score > prev.bestScore ? score : prev.bestScore,
-          worstScore: prev.worstScore == null || score < prev.worstScore ? score : prev.worstScore,
-          lastPlayedAt: game.endedAt,
-        };
-        if (winnerIndex != null) {
-          if (i === winnerIndex) next.wins += 1;
-          else next.losses += 1;
-        }
-        return next;
-      });
-
-      const writeTx = db.transaction(["games", "players"], "readwrite");
-      writeTx.objectStore("games").put(game);
-      const writePlayers = writeTx.objectStore("players");
-      for (const player of playerUpdates) {
-        if (player.key) writePlayers.put(player);
-      }
-      await idbTransactionDone(writeTx);
-      session.statsArchived = true;
-    }
-
-    async function listPlayerStats() {
-      const db = await getStatsDb();
-      const tx = db.transaction("players", "readonly");
-      const rows = /** @type {PlayerStat[]} */ (await idbRequest(tx.objectStore("players").getAll()));
+      const tx = db.transaction("games", "readwrite");
+      tx.objectStore("games").put(game);
       await idbTransactionDone(tx);
-      return rows.sort((a, b) => b.wins - a.wins || b.totalPoints - a.totalPoints || a.displayName.localeCompare(b.displayName, "de"));
+      session.statsArchived = true;
     }
 
     async function listAllGames() {
@@ -465,20 +468,31 @@
         .join("\u001f");
     }
 
+    /** Rundenergebnisse eines Spielers (Nieten als 0); ±-Abzüge sind kein eigener Zug. */
+    function playerTurns(game, player) {
+      const turns = [];
+      for (const row of game.rows || []) {
+        const value = row.kind === "round" ? row.values[player] : null;
+        if (value == null || (row.sealed && value < 0)) continue;
+        turns.push(value);
+      }
+      return turns;
+    }
+
     /**
      * Gruppiert archivierte Partien nach Spielerkonstellation (A–B ist unabhängig von A–C).
      * Wird aus dem games-Store berechnet, dadurch zählen auch alle bisherigen Partien.
      * @param {ArchivedGame[]} games  neueste zuerst
      */
     function groupGamesByMatch(games) {
-      /** @type {Map<string, { key: string, games: ArchivedGame[], lastPlayedAt: number, players: Map<string, { key: string, displayName: string, wins: number, losses: number, games: number, totalPoints: number, bestScore: number|null }> }>} */
+      /** @type {Map<string, { key: string, games: ArchivedGame[], lastPlayedAt: number, players: Map<string, PlayerStat>, streakOpen: boolean }>} */
       const groups = new Map();
       for (const game of games) {
         if (!game || !Array.isArray(game.names) || !game.names.length) continue;
         const key = matchKeyFromNames(game.names);
         let group = groups.get(key);
         if (!group) {
-          group = { key, games: [], lastPlayedAt: game.endedAt, players: new Map() };
+          group = { key, games: [], lastPlayedAt: game.endedAt, players: new Map(), streakOpen: true };
           groups.set(key, group);
         }
         group.games.push(game);
@@ -487,7 +501,20 @@
           let p = group.players.get(pKey);
           if (!p) {
             // neueste Schreibweise gewinnt (games kommen neueste zuerst)
-            p = { key: pKey, displayName: name, wins: 0, losses: 0, games: 0, totalPoints: 0, bestScore: null };
+            p = {
+              key: pKey,
+              displayName: name,
+              wins: 0,
+              losses: 0,
+              games: 0,
+              totalPoints: 0,
+              bestScore: null,
+              streak: 0,
+              turns: 0,
+              turnPoints: 0,
+              bestTurn: null,
+              nieten: 0,
+            };
             group.players.set(pKey, p);
           }
           const score = Number(game.scores && game.scores[i]) || 0;
@@ -498,7 +525,20 @@
             if (game.winnerIndex === i) p.wins += 1;
             else p.losses += 1;
           }
+          for (const value of playerTurns(game, i)) {
+            p.turns += 1;
+            p.turnPoints += value;
+            if (value === 0) p.nieten += 1;
+            if (p.bestTurn == null || value > p.bestTurn) p.bestTurn = value;
+          }
         });
+        // Aktuelle Siegesserie: ab der neuesten Partie, bis jemand anderes gewonnen hat
+        if (group.streakOpen && Number.isInteger(game.winnerIndex)) {
+          const winner = group.players.get(normalizePlayerKey(game.names[game.winnerIndex]));
+          const leader = Array.from(group.players.values()).find((p) => p.streak > 0);
+          if (!leader || leader === winner) winner.streak += 1;
+          else group.streakOpen = false;
+        }
       }
       return Array.from(groups.values())
         .map((group) => ({
@@ -510,29 +550,6 @@
           ),
         }))
         .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
-    }
-
-    async function listArchivedGames(limit = STATS_GAMES_LIMIT) {
-      const db = await getStatsDb();
-      const tx = db.transaction("games", "readonly");
-      const index = tx.objectStore("games").index("endedAt");
-      /** @type {ArchivedGame[]} */
-      const games = [];
-      await new Promise((resolve, reject) => {
-        const req = index.openCursor(null, "prev");
-        req.onsuccess = () => {
-          const cursor = req.result;
-          if (!cursor || games.length >= limit) {
-            resolve();
-            return;
-          }
-          games.push(cursor.value);
-          cursor.continue();
-        };
-        req.onerror = () => reject(req.error);
-      });
-      await idbTransactionDone(tx);
-      return games;
     }
 
     async function clearAllStats() {
@@ -597,24 +614,32 @@
         .filter(Boolean);
     }
 
+    /**
+     * Laufendes Spiel in localStorage: synchron (nichts geht verloren, wenn die App direkt
+     * nach dem Tippen geschlossen wird) und ohne das 4-KB-Limit von Cookies.
+     * Das Cookie bleibt nur Rückfallebene und Quelle für Spielstände älterer Versionen.
+     */
     function saveSession() {
       if (!session) {
+        storageRemove(SESSION_KEY);
         deleteCookie(COOKIE_NAME);
         return;
       }
-      setCookie(
-        COOKIE_NAME,
-        JSON.stringify({
-          names: session.names,
-          rows: session.rows,
-          active: session.active,
-          flipView: Boolean(session.flipView),
-          flipped: session.flipped,
-          winner: Number.isInteger(session.winner) ? session.winner : null,
-          winDismissed: Boolean(session.winDismissed),
-        }),
-        COOKIE_DAYS
-      );
+      const json = JSON.stringify({
+        names: session.names,
+        rows: session.rows,
+        active: session.active,
+        flipView: Boolean(session.flipView),
+        flipped: session.flipped,
+        winner: Number.isInteger(session.winner) ? session.winner : null,
+        winDismissed: Boolean(session.winDismissed),
+      });
+      if (storageSet(SESSION_KEY, json)) {
+        deleteCookie(COOKIE_NAME);
+      } else {
+        storageRemove(SESSION_KEY);
+        setCookie(COOKIE_NAME, json, COOKIE_DAYS);
+      }
     }
 
     /** Standard-Sitzordnung: jeder zweite Spieler sitzt gegenüber. */
@@ -664,7 +689,7 @@
     }
 
     function loadSession() {
-      const raw = getCookie(COOKIE_NAME);
+      const raw = storageGet(SESSION_KEY) ?? getCookie(COOKIE_NAME);
       if (!raw) return null;
       try {
         const data = JSON.parse(raw);
@@ -949,6 +974,28 @@
         const field = els.playersList.querySelector(`.field[data-index="${setupDrag.from}"]`);
         if (field) field.classList.add("dragging");
       }
+      renderNameSuggestions();
+    }
+
+    function renderNameSuggestions() {
+      const used = new Set(setupNames.map(normalizePlayerKey));
+      const hasRoom = setupNames.length < MAX_PLAYERS || setupNames.some((name) => !name.trim());
+      const names = hasRoom
+        ? knownNames.filter((name) => !used.has(normalizePlayerKey(name))).slice(0, NAME_SUGGESTION_LIMIT)
+        : [];
+      els.nameSuggestions.hidden = !names.length;
+      els.nameChips.innerHTML = names
+        .map((name) => `<button type="button" class="name-chip" data-name="${escapeHtml(name)}">${escapeHtml(name)}</button>`)
+        .join("");
+    }
+
+    /** Setzt einen Namen ins erste leere Feld, sonst in ein neues. */
+    function useSuggestedName(name) {
+      syncSetupNamesFromDom();
+      const empty = setupNames.findIndex((value) => !value.trim());
+      if (empty >= 0) setupNames[empty] = name;
+      else if (setupNames.length < MAX_PLAYERS) setupNames.push(name);
+      renderSetupFields();
     }
 
     function syncSetupNamesFromDom() {
@@ -1373,6 +1420,7 @@
     function resumeOrSetup() {
       session = loadSession();
       if (session) {
+        saveSession(); // übernimmt Spielstände aus dem früheren Cookie
         snapViewportFlip();
         showScreen("play");
         renderAll();
@@ -1380,6 +1428,7 @@
         setupNames = ["", ""];
         renderSetupFields();
         showScreen("setup");
+        refreshSetupExtras();
         snapViewportFlip();
         const first = document.getElementById("name-0");
         if (first) first.focus();
@@ -1677,6 +1726,7 @@
       endSetupDrag();
       renderSetupFields();
       showScreen("setup");
+      refreshSetupExtras();
       snapViewportFlip();
       els.overlay.classList.remove("open");
       els.winOverlay.classList.remove("open");
@@ -1698,6 +1748,34 @@
       els.statsPanelGames.hidden = playersActive;
     }
 
+    function renderMatchDetails(players) {
+      const cell = (value) => `<td>${value == null ? "–" : escapeHtml(formatScore(value))}</td>`;
+      return `<table class="stats-table">
+        <thead>
+          <tr>
+            <th>Spieler</th>
+            <th>Serie</th>
+            <th>Ø Rd.</th>
+            <th>Top-Rd.</th>
+            <th>Nieten</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${players
+            .map(
+              (p) => `<tr>
+            <td class="stats-name">${escapeHtml(p.displayName)}</td>
+            ${cell(p.streak)}
+            ${cell(p.turns ? Math.round(p.turnPoints / p.turns) : null)}
+            ${cell(p.bestTurn)}
+            ${cell(p.turns ? p.nieten : null)}
+          </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>`;
+    }
+
     function renderMatchesStatsPanel(matches) {
       if (!matches.length) {
         els.statsPanelPlayers.innerHTML = `<p class="stats-empty">Noch keine Spiele gespeichert.</p>`;
@@ -1709,7 +1787,7 @@
           const title = match.players.map((p) => escapeHtml(p.displayName)).join(" vs. ");
           const count = match.games.length;
           const games = expanded
-            ? `<div class="stats-match-games">${match.games.map(renderGameCard).join("")}</div>`
+            ? `${renderMatchDetails(match.players)}<div class="stats-match-games">${match.games.map(renderGameCard).join("")}</div>`
             : "";
           return `<section class="stats-match" data-match-key="${escapeHtml(match.key)}">
             <button type="button" class="stats-match-head" data-match-toggle="1" aria-expanded="${expanded}">
@@ -1722,6 +1800,7 @@
                   <th>Spieler</th>
                   <th>S</th>
                   <th>N</th>
+                  <th>Quote</th>
                   <th>Σ</th>
                   <th>Best</th>
                 </tr>
@@ -1733,6 +1812,7 @@
                   <td class="stats-name">${escapeHtml(p.displayName)}</td>
                   <td>${p.wins}</td>
                   <td>${p.losses}</td>
+                  <td>${p.wins + p.losses ? `${Math.round((p.wins / (p.wins + p.losses)) * 100)} %` : "–"}</td>
                   <td>${escapeHtml(formatScore(p.totalPoints))}</td>
                   <td>${p.bestScore == null ? "–" : escapeHtml(formatScore(p.bestScore))}</td>
                 </tr>`
@@ -1754,51 +1834,234 @@
       els.statsPanelGames.innerHTML = games.map(renderGameCard).join("");
     }
 
+    /** Punktestand je Spieler nach jeder Runde (Index 0 = Start); Abzüge zählen zur Runde darüber. */
+    function cumulativeScores(game) {
+      const series = game.names.map(() => [0]);
+      for (const row of game.rows || []) {
+        const newRound = row.kind === "round" || series[0].length === 1;
+        series.forEach((points, i) => {
+          const last = points[points.length - 1];
+          const next = last + (row.values[i] ?? 0);
+          if (newRound) points.push(next);
+          else points[points.length - 1] = next;
+        });
+      }
+      return series;
+    }
+
+    const CHART = { width: 300, height: 150, left: 34, right: 8, top: 10, bottom: 20 };
+
+    function chartX(round, rounds) {
+      return CHART.left + (round / rounds) * (CHART.width - CHART.left - CHART.right);
+    }
+
+    function renderGameChart(game) {
+      const series = cumulativeScores(game);
+      const rounds = series[0].length - 1;
+      if (rounds < 2) return "";
+      const values = series.flat();
+      const goal = game.winningScore;
+      const showGoal = Math.max(...values) >= goal / 2;
+      const max = Math.max(...values, showGoal ? goal : 0, 100);
+      const min = Math.min(...values, 0);
+      const y = (value) =>
+        CHART.top + ((max - value) / (max - min)) * (CHART.height - CHART.top - CHART.bottom);
+
+      let step = 50;
+      for (const factor of [2, 2, 2.5, 2, 2, 2.5, 2, 2, 2.5, 2, 2, 2.5]) {
+        if ((max - min) / step <= 4) break;
+        step *= factor;
+      }
+      const grid = [];
+      for (let value = Math.ceil(min / step) * step; value <= max; value += step) {
+        grid.push(`<line class="chart-grid" x1="${CHART.left}" x2="${CHART.width - CHART.right}" y1="${y(value)}" y2="${y(value)}" />
+          <text class="chart-label" x="${CHART.left - 5}" y="${y(value) + 3}" text-anchor="end">${formatScore(value)}</text>`);
+      }
+      const xStep = Math.max(1, Math.ceil(rounds / 6));
+      const ticks = [];
+      for (let round = xStep; round <= rounds; round += xStep) {
+        ticks.push(`<text class="chart-label" x="${chartX(round, rounds)}" y="${CHART.height - 5}" text-anchor="middle">${round}</text>`);
+      }
+      // Farbe hängt am Spieler, nicht an der Startreihenfolge der jeweiligen Partie
+      const keys = game.names.map(normalizePlayerKey);
+      const sorted = keys.slice().sort((a, b) => a.localeCompare(b, "de"));
+      const color = (i) => SERIES_COLORS[sorted.indexOf(keys[i]) % SERIES_COLORS.length];
+      const lines = series.map(
+        (points, i) =>
+          `<polyline class="chart-line" stroke="${color(i)}" points="${points
+            .map((value, round) => `${chartX(round, rounds).toFixed(1)},${y(value).toFixed(1)}`)
+            .join(" ")}" />`
+      );
+      return `<figure class="stats-chart" data-rounds="${rounds}">
+        <figcaption>
+          <span class="chart-round">Endstand</span>
+          ${game.names
+            .map(
+              (name, i) => `<span class="chart-key"><i style="background:${color(i)}"></i>${escapeHtml(name)}
+              <b data-series="${i}">${escapeHtml(formatScore(series[i][rounds]))}</b></span>`
+            )
+            .join("")}
+        </figcaption>
+        <svg viewBox="0 0 ${CHART.width} ${CHART.height}" tabindex="0" role="img"
+          aria-label="Punkteverlauf über ${rounds} Runden, Werte in der Tabelle darunter">
+          ${grid.join("")}
+          ${ticks.join("")}
+          ${showGoal ? `<line class="chart-goal" x1="${CHART.left}" x2="${CHART.width - CHART.right}" y1="${y(goal)}" y2="${y(goal)}" />
+          <text class="chart-label" x="${CHART.left + 4}" y="${y(goal) + 11}">Ziel ${formatScore(goal)}</text>` : ""}
+          <line class="chart-cursor" y1="${CHART.top}" y2="${CHART.height - CHART.bottom}" visibility="hidden" />
+          ${lines.join("")}
+        </svg>
+      </figure>`;
+    }
+
+    /** Zeigt die Punktestände einer Runde in der Legende; round = null → Endstand. */
+    function selectChartRound(figure, round) {
+      const card = figure.closest("[data-game-id]");
+      const game = statsGames && statsGames.find((entry) => entry.id === card.dataset.gameId);
+      if (!game) return;
+      const series = cumulativeScores(game);
+      const rounds = Number(figure.dataset.rounds);
+      const shown = round == null ? rounds : Math.min(rounds, Math.max(0, round));
+      if (round == null) delete figure.dataset.round;
+      else figure.dataset.round = String(shown);
+      figure.querySelector(".chart-round").textContent =
+        round == null ? "Endstand" : shown === 0 ? "Start" : `Runde ${shown}`;
+      figure.querySelectorAll("[data-series]").forEach((el) => {
+        el.textContent = formatScore(series[Number(el.dataset.series)][shown]);
+      });
+      const cursor = figure.querySelector(".chart-cursor");
+      cursor.setAttribute("x1", String(chartX(shown, rounds)));
+      cursor.setAttribute("x2", String(chartX(shown, rounds)));
+      cursor.setAttribute("visibility", round == null ? "hidden" : "visible");
+    }
+
+    function handleChartPointer(event) {
+      const svg = event.target.closest(".stats-chart svg");
+      if (!svg) return;
+      const figure = svg.closest(".stats-chart");
+      const rect = svg.getBoundingClientRect();
+      const x = ((event.clientX - rect.left) / rect.width) * CHART.width;
+      const share = (x - CHART.left) / (CHART.width - CHART.left - CHART.right);
+      selectChartRound(figure, Math.round(share * Number(figure.dataset.rounds)));
+    }
+
+    function handleChartKey(event) {
+      const figure = event.target.closest(".stats-chart");
+      if (!figure) return;
+      const rounds = Number(figure.dataset.rounds);
+      const current = figure.dataset.round == null ? rounds : Number(figure.dataset.round);
+      if (event.key === "ArrowLeft") selectChartRound(figure, current - 1);
+      else if (event.key === "ArrowRight") selectChartRound(figure, current + 1);
+      else if (event.key === "Escape") selectChartRound(figure, null);
+      else return;
+      event.preventDefault();
+    }
+
+    function gameScoreLine(game) {
+      return game.names.map((name, i) => `${name} ${formatScore(game.scores[i] ?? 0)}`).join(" · ");
+    }
+
     function renderGameCard(game) {
-          const expanded = statsExpandedGameId === game.id;
-          const winner =
-            game.winnerName != null
-              ? `${escapeHtml(game.winnerName)} gewinnt`
-              : "Ohne Sieger";
-          const scoreLine = game.names
-            .map((name, i) => `${escapeHtml(name)} ${escapeHtml(formatScore(game.scores[i] ?? 0))}`)
-            .join(" · ");
-          const detail = expanded
-            ? `<div class="stats-game-detail">
-                <table class="stats-mini">
-                  <thead><tr>${game.names
-                    .map((name) => `<th>${escapeHtml(name)}</th>`)
-                    .join("")}</tr></thead>
-                  <tbody>
-                    ${game.rows
-                      .map(
-                        (row) =>
-                          `<tr class="${row.kind === "penalty" ? "penalty-row" : ""}">${row.values
-                            .map((value) => {
-                              if (value == null) return `<td class="empty">–</td>`;
-                              return `<td${value < 0 ? ' class="negative"' : ""}>${escapeHtml(formatScore(value))}</td>`;
-                            })
-                            .join("")}</tr>`
-                      )
-                      .join("")}
-                    <tr class="stats-sum">${game.scores
-                      .map((score) => `<td>${escapeHtml(formatScore(score))}</td>`)
-                      .join("")}</tr>
-                  </tbody>
-                </table>
-              </div>`
-            : "";
-          return `<button type="button" class="stats-game${expanded ? " open" : ""}" data-game-id="${escapeHtml(game.id)}">
-            <span class="stats-game-meta">${escapeHtml(formatStatsDate(game.endedAt))} · ${winner}</span>
-            <span class="stats-game-scores">${scoreLine}</span>
-            ${detail}
-          </button>`;
+      const expanded = statsExpandedGameId === game.id;
+      const winner =
+        game.winnerName != null ? `${escapeHtml(game.winnerName)} gewinnt` : "Ohne Sieger";
+      const detail = expanded
+        ? `<div class="stats-game-detail">
+            ${renderGameChart(game)}
+            <div class="stats-mini-scroll">
+              <table class="stats-mini">
+                <thead><tr>${game.names.map((name) => `<th>${escapeHtml(name)}</th>`).join("")}</tr></thead>
+                <tbody>
+                  ${game.rows
+                    .map(
+                      (row) =>
+                        `<tr class="${row.kind === "penalty" ? "penalty-row" : ""}">${row.values
+                          .map((value) => {
+                            if (value == null) return `<td class="empty">–</td>`;
+                            return `<td${value < 0 ? ' class="negative"' : ""}>${escapeHtml(formatScore(value))}</td>`;
+                          })
+                          .join("")}</tr>`
+                    )
+                    .join("")}
+                  <tr class="stats-sum">${game.scores
+                    .map((score) => `<td>${escapeHtml(formatScore(score))}</td>`)
+                    .join("")}</tr>
+                </tbody>
+              </table>
+            </div>
+          </div>`
+        : "";
+      return `<article class="stats-game${expanded ? " open" : ""}" data-game-id="${escapeHtml(game.id)}">
+        <button type="button" class="stats-game-head" data-game-toggle="1" aria-expanded="${expanded}">
+          <span class="stats-game-meta">${escapeHtml(formatStatsDate(game.endedAt))} · ${winner}</span>
+          <span class="stats-game-scores">${escapeHtml(gameScoreLine(game))}</span>
+        </button>
+        ${detail}
+      </article>`;
+    }
+
+    /** Klicks auf Partiekarten (in beiden Tabs); true, wenn behandelt. */
+    function handleGameCardClick(event) {
+      const card = event.target.closest("[data-game-id]");
+      if (!card) return false;
+      const id = card.dataset.gameId;
+      if (event.target.closest("[data-game-toggle]")) {
+        statsExpandedGameId = statsExpandedGameId === id ? null : id;
+        refreshStatsPanels();
+      }
+      return true;
+    }
+
+    function lastBackupAt() {
+      return Number(storageGet(LAST_BACKUP_KEY)) || 0;
+    }
+
+    /** Partien, die seit mehr als BACKUP_REMIND_DAYS Tagen in keiner Sicherung stehen? */
+    function backupOverdueGames(games) {
+      const last = lastBackupAt();
+      const unsaved = games.filter((game) => game.endedAt > last);
+      const limit = Date.now() - BACKUP_REMIND_DAYS * DAY_MS;
+      return unsaved.some((game) => game.endedAt < limit) ? unsaved : [];
+    }
+
+    function renderBackupInfo() {
+      const last = lastBackupAt();
+      els.statsBackupInfo.textContent = last
+        ? `Letzte Sicherung: ${new Date(last).toLocaleDateString("de-DE")}.`
+        : "Noch nie gesichert.";
+    }
+
+    /** Lädt Namensvorschläge und Sicherungs-Erinnerung für den Startbildschirm. */
+    async function refreshSetupExtras() {
+      let games = [];
+      try {
+        games = await listAllGames();
+      } catch (err) {
+        console.warn(err);
+      }
+      const fantasy = new Set((window.FANTASY_NAMES || []).map(normalizePlayerKey));
+      const seen = new Set();
+      knownNames = [];
+      for (const name of games.flatMap((game) => game.names)) {
+        const key = normalizePlayerKey(name);
+        if (!key || seen.has(key) || fantasy.has(key)) continue;
+        seen.add(key);
+        knownNames.push(name);
+      }
+      renderNameSuggestions();
+
+      const overdue = backupOverdueGames(games);
+      const snoozed = Date.now() < (Number(storageGet(BACKUP_SNOOZE_KEY)) || 0);
+      els.backupReminder.hidden = !overdue.length || snoozed;
+      els.backupReminderText.textContent =
+        `${overdue.length} ${overdue.length === 1 ? "Partie ist" : "Partien sind"} noch nicht gesichert.`;
     }
 
     async function refreshStatsPanels() {
       try {
         const allGames = await listAllGames();
         statsGames = allGames;
+        renderBackupInfo();
         renderMatchesStatsPanel(groupGamesByMatch(allGames));
         renderGamesStatsPanel(allGames.slice(0, STATS_GAMES_LIMIT));
       } catch (err) {
@@ -1824,6 +2087,11 @@
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
 
+    function markBackup(timestamp) {
+      storageSet(LAST_BACKUP_KEY, String(Math.max(timestamp, lastBackupAt())));
+      renderBackupInfo();
+    }
+
     async function exportStats() {
       if (!statsGames) {
         setStatsStatus("Statistik nicht verfügbar.");
@@ -1845,6 +2113,7 @@
       if (isIos() && navigator.canShare && navigator.canShare({ files: [file] })) {
         try {
           await navigator.share({ files: [file] });
+          markBackup(data.exportedAt);
           setStatsStatus("Export übergeben.");
           return;
         } catch (err) {
@@ -1853,6 +2122,7 @@
         }
       }
       downloadFile(file);
+      markBackup(data.exportedAt);
       setStatsStatus(`Export erstellt: ${file.name}`);
     }
 
@@ -1918,6 +2188,12 @@
         }
         await idbTransactionDone(tx);
         await refreshStatsPanels();
+        // Steckt alles Gespeicherte in dieser Datei, ist sie eine gültige Sicherung
+        const inFile = new Set(games.map((game) => game.id));
+        if (games.length && Number.isFinite(data.exportedAt) && data.exportedAt <= Date.now() &&
+            Array.from(known).every((id) => inFile.has(id))) {
+          markBackup(data.exportedAt);
+        }
         const parts = [`${added} ${added === 1 ? "Spiel" : "Spiele"} importiert`];
         if (skipped) parts.push(`${skipped} bereits vorhanden`);
         if (invalid) parts.push(`${invalid} ungültig`);
@@ -1940,9 +2216,23 @@
       els.statsOverlay.classList.remove("open");
       statsExpandedGameId = null;
       statsExpandedMatchKey = null;
+      if (!session) refreshSetupExtras();
     }
 
     // Setup interactions
+    els.playersList.addEventListener("input", () => {
+      syncSetupNamesFromDom();
+      renderNameSuggestions();
+    });
+    els.nameChips.addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-name]");
+      if (chip) useSuggestedName(chip.dataset.name);
+    });
+    els.backupReminderOpen.addEventListener("click", openStats);
+    els.backupReminderLater.addEventListener("click", () => {
+      storageSet(BACKUP_SNOOZE_KEY, String(Date.now() + BACKUP_SNOOZE_DAYS * DAY_MS));
+      els.backupReminder.hidden = true;
+    });
     els.btnAddPlayer.addEventListener("click", () => {
       syncSetupNamesFromDom();
       if (setupNames.length >= MAX_PLAYERS) return;
@@ -2201,21 +2491,20 @@
         showToast("Löschen fehlgeschlagen");
       }
     });
-    els.statsPanelGames.addEventListener("click", (event) => {
-      const btn = event.target.closest("button.stats-game[data-game-id]");
-      if (!btn) return;
-      const id = btn.dataset.gameId;
-      statsExpandedGameId = statsExpandedGameId === id ? null : id;
-      refreshStatsPanels();
-    });
+    els.statsPanelGames.addEventListener("click", handleGameCardClick);
+    for (const panel of [els.statsPanelGames, els.statsPanelPlayers]) {
+      panel.addEventListener("pointerdown", handleChartPointer);
+      panel.addEventListener("pointermove", handleChartPointer);
+      panel.addEventListener("keydown", handleChartKey);
+      panel.addEventListener("pointerout", (event) => {
+        // Maus verlässt die Kurve: zurück zum Endstand (Touch-Auswahl bleibt stehen)
+        const svg = event.target.closest(".stats-chart svg");
+        if (!svg || event.pointerType !== "mouse" || svg.contains(event.relatedTarget)) return;
+        selectChartRound(svg.closest(".stats-chart"), null);
+      });
+    }
     els.statsPanelPlayers.addEventListener("click", (event) => {
-      const gameBtn = event.target.closest("button.stats-game[data-game-id]");
-      if (gameBtn) {
-        const id = gameBtn.dataset.gameId;
-        statsExpandedGameId = statsExpandedGameId === id ? null : id;
-        refreshStatsPanels();
-        return;
-      }
+      if (handleGameCardClick(event)) return;
       const toggle = event.target.closest("button[data-match-toggle]");
       if (!toggle) return;
       const section = toggle.closest("[data-match-key]");

@@ -817,6 +817,7 @@ table.scores {
 .dialog ol li { margin-bottom: 6px; }
 
 .dialog-stats {
+  background: rgb(20, 48, 48);
   width: min(100%, 440px);
   max-height: min(88vh, 720px);
   display: flex;
@@ -913,17 +914,22 @@ table.scores {
 }
 
 .stats-game {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  margin-bottom: 8px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.stats-game-head {
   display: grid;
   gap: 4px;
   width: 100%;
-  text-align: left;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 14px;
   padding: 12px;
-  margin-bottom: 8px;
-  background: rgba(255, 255, 255, 0.05);
+  border: 0;
+  background: none;
   color: var(--ink);
   font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
@@ -944,10 +950,50 @@ table.scores {
   line-height: 1.35;
 }
 
-.stats-game-detail {
-  margin-top: 8px;
-  overflow-x: auto;
+.stats-game-detail { padding: 0 12px 12px; }
+.stats-mini-scroll { overflow-x: auto; }
+
+/* Verlaufskurve */
+.stats-chart { margin: 0 0 10px; }
+
+.stats-chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-bottom: 4px;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
 }
+
+.stats-chart .chart-round { flex: 1 0 100%; font-weight: 600; }
+
+.stats-chart b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-chart .chart-key i {
+  display: inline-block;
+  width: 12px;
+  height: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+  border-radius: 1px;
+}
+
+.stats-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.chart-grid { stroke: rgba(247, 242, 231, 0.1); stroke-width: 1; }
+.chart-goal { stroke: var(--ink-soft); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.chart-cursor { stroke: rgba(247, 242, 231, 0.6); stroke-width: 1; }
+.chart-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-label { fill: var(--ink-soft); font-size: 9px; font-variant-numeric: tabular-nums; }
 
 .stats-mini {
   width: 100%;
@@ -1073,9 +1119,50 @@ table.scores {
 }
 
 .stats-match .stats-table { margin-top: 6px; }
+.stats-match .stats-table th,
+.stats-match .stats-table td { padding: 8px 3px; white-space: nowrap; }
 .stats-match .stats-table th { position: static; background: none; }
 .stats-match .stats-table tr:last-child td { border-bottom: 0; }
 
 .stats-match-games {
   margin-top: 8px;
 }
+
+/* Startbildschirm: Sicherungs-Erinnerung und Namensvorschläge */
+.backup-reminder {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid rgba(217, 177, 90, 0.45);
+  border-radius: 14px;
+  background: rgba(217, 177, 90, 0.1);
+  font-size: 0.88rem;
+}
+
+.backup-reminder p { margin: 0 0 8px; }
+.backup-reminder-actions { display: flex; gap: 8px; }
+
+.backup-reminder button,
+.name-chip {
+  padding: 10px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.name-suggestions { margin-top: 16px; }
+
+.name-suggestions p {
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.name-chips { display: flex; flex-wrap: wrap; gap: 8px; }
