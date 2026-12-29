@@ -902,6 +902,13 @@ table.scores {
   white-space: nowrap;
 }
 
+.stats-status {
+  margin: 0 0 10px !important;
+  font-size: 0.82rem;
+}
+
+.stats-status:empty { display: none; }
+
 .stats-actions {
   flex: 0 0 auto;
 }

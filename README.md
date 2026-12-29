@@ -26,6 +26,8 @@ Unter Windows Doppelklick auf [`start-server.bat`](./start-server.bat), unter Li
 - Keypad links: **Neues Spiel**, **±** (Tutto: +1000 für den aktuellen Spieler, −1000 für andere Führende, Zugwechsel; Summe nie unter 0), **Niete** (0), **+** (Vormerken/aufaddieren)
 - Ab **6000** Punkten Gewinnanzeige mit Konfetti; **OK** führt zurück zum Spiel (weiter/korrigieren möglich)
 - **Statistik** (IndexedDB, nur lokal im Browser): bei „Neues Spiel“ wird jede gespielte Partie inkl. Verlauf archiviert; Siege/Niederlagen, Spiele, Gesamtpunkte, Bestwert pro Spieler; Menü oder Setup-Button
+- **Export/Import** der Statistik als JSON-Datei (iOS: Teilen → „In Dateien sichern“); beim Import werden vorhandene Partien nicht doppelt angelegt
+- **Ansicht drehen** bleibt über „Neues Spiel“ hinaus aktiv; jeder Spieler behält seine Seite, auch wenn die Reihenfolge rotiert
 - Menü: Ansicht drehen, Vollbild, Zum Homebildschirm, Letzten Eintrag löschen, Statistik, Neues Spiel
 
 ## GitHub Pages

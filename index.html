@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Manrope:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=matches-1" />
+  <link rel="stylesheet" href="./styles.css?v=backup-1" />
   <script src="./names.js"></script>
 </head>
 <body>
@@ -138,7 +138,11 @@
       </div>
       <div class="stats-scroll" id="stats-panel-players" role="tabpanel"></div>
       <div class="stats-scroll" id="stats-panel-games" role="tabpanel" hidden></div>
+      <p class="stats-status" id="stats-status" role="status" aria-live="polite"></p>
+      <input type="file" id="stats-import-file" accept=".json,application/json,text/plain" hidden />
       <div class="dialog-actions stats-actions">
+        <button type="button" class="btn-ghost" id="stats-export">Exportieren</button>
+        <button type="button" class="btn-ghost" id="stats-import">Importieren</button>
         <button type="button" class="btn-ghost" id="stats-clear">Alles löschen</button>
         <button type="button" class="btn-primary" id="stats-close">Schließen</button>
       </div>
@@ -173,6 +177,7 @@
   <script>
     const COOKIE_NAME = "punktestand_session";
     const COOKIE_DAYS = 30;
+    const VIEW_COOKIE_NAME = "punktestand_view";
     const IDB_NAME = "punktestand_db";
     const IDB_VERSION = 1;
     const MIN_PLAYERS = 2;
@@ -181,6 +186,8 @@
     const LEADER_PENALTY = 1000;
     const PENALTY_MARK = "↑";
     const STATS_GAMES_LIMIT = 200;
+    const BACKUP_APP = "punktestand";
+    const BACKUP_VERSION = 1;
 
     /**
      * Abzugszeilen (kind 'penalty') stehen direkt unter der Runde, in der ± gespielt wurde,
@@ -188,7 +195,7 @@
      * `sealed` nur noch für alte Sessions (±-Zeile mit +1000/−1000 in einer Zeile).
      * @typedef {{ kind: 'round' | 'penalty', values: (number|null)[], sealed?: boolean, from?: number }} ScoreRow
      */
-    /** @typedef {{ names: string[], rows: ScoreRow[], active: number, input: string, marked: number, hasMarked: boolean, edit: null | { row: number, player: number }, flipView: boolean, winner: number | null, winDismissed: boolean, statsArchived?: boolean }} Session */
+    /** @typedef {{ names: string[], rows: ScoreRow[], active: number, input: string, marked: number, hasMarked: boolean, edit: null | { row: number, player: number }, flipView: boolean, flipped: boolean[], winner: number | null, winDismissed: boolean, statsArchived?: boolean }} Session */
     /** @typedef {{ key: string, displayName: string, wins: number, losses: number, games: number, totalPoints: number, bestScore: number|null, worstScore: number|null, lastPlayedAt: number }} PlayerStat */
     /** @typedef {{ id: string, endedAt: number, names: string[], winnerIndex: number|null, winnerName: string|null, scores: number[], rows: ScoreRow[], winningScore: number }} ArchivedGame */
 
@@ -226,6 +233,10 @@
       statsPanelPlayers: document.getElementById("stats-panel-players"),
       statsPanelGames: document.getElementById("stats-panel-games"),
       statsClear: document.getElementById("stats-clear"),
+      statsStatus: document.getElementById("stats-status"),
+      statsExport: document.getElementById("stats-export"),
+      statsImport: document.getElementById("stats-import"),
+      statsImportFile: document.getElementById("stats-import-file"),
       statsClose: document.getElementById("stats-close"),
       homescreenOverlay: document.getElementById("homescreen-overlay"),
       homescreenText: document.getElementById("homescreen-text"),
@@ -246,6 +257,9 @@
     let statsExpandedGameId = null;
     /** @type {string | null} */
     let statsExpandedMatchKey = null;
+    /** Zuletzt geladene Partien; der Export braucht sie ohne Wartezeit (iOS-Teilen-Dialog). */
+    /** @type {ArchivedGame[] | null} */
+    let statsGames = null;
 
     /** @type {BeforeInstallPromptEvent | null} */
     let deferredInstallPrompt = null;
@@ -584,11 +598,58 @@
           rows: session.rows,
           active: session.active,
           flipView: Boolean(session.flipView),
+          flipped: session.flipped,
           winner: Number.isInteger(session.winner) ? session.winner : null,
           winDismissed: Boolean(session.winDismissed),
         }),
         COOKIE_DAYS
       );
+    }
+
+    /** Standard-Sitzordnung: jeder zweite Spieler sitzt gegenüber. */
+    function defaultFlipped(count) {
+      return Array.from({ length: count }, (_, i) => i % 2 === 1);
+    }
+
+    /** Merkt sich über das Spielende hinaus, ob gedreht wird und wer gegenüber sitzt. */
+    function saveViewPrefs() {
+      if (!session) return;
+      setCookie(
+        VIEW_COOKIE_NAME,
+        JSON.stringify({
+          flipView: Boolean(session.flipView),
+          seats: session.names.map((name, i) => [normalizePlayerKey(name), Boolean(session.flipped[i])]),
+        }),
+        COOKIE_DAYS
+      );
+    }
+
+    function loadViewPrefs() {
+      try {
+        const data = JSON.parse(getCookie(VIEW_COOKIE_NAME) || "{}");
+        return {
+          flipView: Boolean(data.flipView),
+          seats: new Map(Array.isArray(data.seats) ? data.seats : []),
+        };
+      } catch {
+        return { flipView: false, seats: new Map() };
+      }
+    }
+
+    /**
+     * Sitzordnung für ein neues Spiel: Bekannte Spieler behalten ihre Seite, auch wenn
+     * die Reihenfolge rotiert. Zu zweit sitzt ein neuer Spieler dem bekannten gegenüber.
+     */
+    function resolveFlipped(names, seats) {
+      const fallback = defaultFlipped(names.length);
+      const known = names.map((name) => seats.get(normalizePlayerKey(name)));
+      if (names.length === 2) {
+        const [a, b] = known;
+        if (a == null && b != null) return [!b, b];
+        if (a != null && b == null) return [a, !a];
+        if (a === b) return fallback;
+      }
+      return known.map((side, i) => (side == null ? fallback[i] : Boolean(side)));
     }
 
     function loadSession() {
@@ -623,6 +684,10 @@
           hasMarked: false,
           edit: null,
           flipView: Boolean(data.flipView),
+          flipped:
+            Array.isArray(data.flipped) && data.flipped.length === playerCount
+              ? data.flipped.map(Boolean)
+              : defaultFlipped(playerCount),
           winner,
           winDismissed: Boolean(data.winDismissed),
         };
@@ -668,8 +733,7 @@
     }
 
     function isViewportFlipped() {
-      // Gegenüber: ungerade Spielerindizes (1, 3, 5…) drehen
-      return Boolean(session && session.flipView && facingPlayer() % 2 === 1);
+      return Boolean(session && session.flipView && session.flipped[facingPlayer()]);
     }
 
     /**
@@ -1194,6 +1258,7 @@
 
     function startNewSession(names) {
       const resolved = resolvePlayerNames(names);
+      const view = loadViewPrefs();
       session = {
         names: resolved,
         rows: [],
@@ -1202,11 +1267,13 @@
         marked: 0,
         hasMarked: false,
         edit: null,
-        flipView: false,
+        flipView: view.flipView,
+        flipped: resolveFlipped(resolved, view.seats),
         winner: null,
         winDismissed: false,
       };
       saveSession();
+      saveViewPrefs();
       showScreen("play");
       renderAll();
     }
@@ -1231,6 +1298,7 @@
       if (!session) return;
       session.flipView = !session.flipView;
       saveSession();
+      saveViewPrefs();
       applyViewportFlip();
       syncWinOverlay();
       renderAll();
@@ -1512,6 +1580,7 @@
         console.warn(err);
         showToast("Statistik konnte nicht gespeichert werden");
       }
+      saveViewPrefs();
       session = null;
       saveSession();
       setupNames = rotateNames(previousNames);
@@ -1640,17 +1709,139 @@
     async function refreshStatsPanels() {
       try {
         const allGames = await listAllGames();
+        statsGames = allGames;
         renderMatchesStatsPanel(groupGamesByMatch(allGames));
         renderGamesStatsPanel(allGames.slice(0, STATS_GAMES_LIMIT));
       } catch (err) {
         console.warn(err);
+        statsGames = null;
         els.statsPanelPlayers.innerHTML = `<p class="stats-empty">Statistik nicht verfügbar.</p>`;
         els.statsPanelGames.innerHTML = `<p class="stats-empty">Statistik nicht verfügbar.</p>`;
       }
     }
 
+    function setStatsStatus(message) {
+      els.statsStatus.textContent = message;
+    }
+
+    function downloadFile(file) {
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+
+    async function exportStats() {
+      if (!statsGames) {
+        setStatsStatus("Statistik nicht verfügbar.");
+        return;
+      }
+      if (!statsGames.length) {
+        setStatsStatus("Noch keine Spiele zum Exportieren.");
+        return;
+      }
+      const now = new Date();
+      const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+        .map((n) => String(n).padStart(2, "0"))
+        .join("-");
+      const data = { app: BACKUP_APP, version: BACKUP_VERSION, exportedAt: now.getTime(), games: statsGames };
+      const file = new File([JSON.stringify(data)], `punktestand-statistik-${day}.json`, {
+        type: "application/json",
+      });
+      // iOS: Downloads sind in Homebildschirm-Apps unzuverlässig, daher Teilen → „In Dateien sichern“
+      if (isIos() && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file] });
+          setStatsStatus("Export übergeben.");
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+          console.warn(err);
+        }
+      }
+      downloadFile(file);
+      setStatsStatus(`Export erstellt: ${file.name}`);
+    }
+
+    /** Prüft eine Partie aus einer Importdatei; ungültige ergeben null. */
+    function normalizeImportedGame(raw) {
+      if (!raw || typeof raw.id !== "string" || !raw.id || !Number.isFinite(raw.endedAt)) return null;
+      if (!Array.isArray(raw.names) || !Array.isArray(raw.scores)) return null;
+      const count = raw.names.length;
+      if (count < MIN_PLAYERS || count > MAX_PLAYERS || raw.scores.length !== count) return null;
+      if (!raw.names.every((name) => typeof name === "string" && name.trim())) return null;
+      if (!raw.scores.every((score) => Number.isFinite(score))) return null;
+      const winnerIndex =
+        Number.isInteger(raw.winnerIndex) && raw.winnerIndex >= 0 && raw.winnerIndex < count
+          ? raw.winnerIndex
+          : null;
+      /** @type {ArchivedGame} */
+      return {
+        id: raw.id,
+        endedAt: raw.endedAt,
+        names: raw.names.slice(),
+        winnerIndex,
+        winnerName: winnerIndex != null ? raw.names[winnerIndex] : null,
+        scores: raw.scores.slice(),
+        rows: normalizeRows(raw.rows, count),
+        winningScore: Number.isFinite(raw.winningScore) ? raw.winningScore : WINNING_SCORE,
+      };
+    }
+
+    /** Fügt Partien aus einer Exportdatei hinzu; bereits vorhandene (gleiche id) bleiben unverändert. */
+    async function importStats(file) {
+      let data;
+      try {
+        data = JSON.parse(await file.text());
+      } catch {
+        setStatsStatus("Import fehlgeschlagen: keine gültige Datei.");
+        return;
+      }
+      if (!data || data.app !== BACKUP_APP || !Array.isArray(data.games)) {
+        setStatsStatus("Import fehlgeschlagen: keine Punktestand-Statistik.");
+        return;
+      }
+      if (data.version > BACKUP_VERSION) {
+        setStatsStatus("Import fehlgeschlagen: Datei stammt aus einer neueren App-Version.");
+        return;
+      }
+      try {
+        const games = data.games.map(normalizeImportedGame).filter(Boolean);
+        const invalid = data.games.length - games.length;
+        const known = new Set((await listAllGames()).map((game) => game.id));
+        const db = await getStatsDb();
+        const tx = db.transaction("games", "readwrite");
+        const store = tx.objectStore("games");
+        let added = 0;
+        let skipped = 0;
+        for (const game of games) {
+          if (known.has(game.id)) {
+            skipped += 1;
+            continue;
+          }
+          known.add(game.id);
+          store.put(game);
+          added += 1;
+        }
+        await idbTransactionDone(tx);
+        await refreshStatsPanels();
+        const parts = [`${added} ${added === 1 ? "Spiel" : "Spiele"} importiert`];
+        if (skipped) parts.push(`${skipped} bereits vorhanden`);
+        if (invalid) parts.push(`${invalid} ungültig`);
+        setStatsStatus(parts.join(" · "));
+      } catch (err) {
+        console.warn(err);
+        setStatsStatus("Import fehlgeschlagen.");
+      }
+    }
+
     async function openStats() {
       closeMenu();
+      setStatsStatus("");
       setStatsTab(statsTab);
       els.statsOverlay.classList.add("open");
       await refreshStatsPanels();
@@ -1899,6 +2090,14 @@
     els.statsClose.addEventListener("click", closeStats);
     els.statsTabPlayers.addEventListener("click", () => setStatsTab("players"));
     els.statsTabGames.addEventListener("click", () => setStatsTab("games"));
+    els.statsExport.addEventListener("click", exportStats);
+    els.statsImport.addEventListener("click", () => els.statsImportFile.click());
+    els.statsImportFile.addEventListener("change", async () => {
+      const file = els.statsImportFile.files[0];
+      if (file) await importStats(file);
+      // Zurücksetzen, damit dieselbe Datei erneut gewählt werden kann
+      els.statsImportFile.value = "";
+    });
     els.statsClear.addEventListener("click", async () => {
       if (!window.confirm("Gesamte Statistik und alle Spielverläufe auf diesem Gerät löschen?")) return;
       try {
