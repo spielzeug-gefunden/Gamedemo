@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Manrope:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=backup-1" />
+  <link rel="stylesheet" href="./styles.css?v=slide-1" />
   <script src="./names.js"></script>
 </head>
 <body>
@@ -186,6 +186,8 @@
     const LEADER_PENALTY = 1000;
     const PENALTY_MARK = "↑";
     const STATS_GAMES_LIMIT = 200;
+    /** Dauer je Hälfte der Seitenwechsel-Animation (hinein / heraus) in ms */
+    const FLIP_PHASE_MS = 220;
     const BACKUP_APP = "punktestand";
     const BACKUP_VERSION = 1;
 
@@ -206,6 +208,9 @@
       form: document.getElementById("setup-form"),
       playersList: document.getElementById("players-list"),
       btnAddPlayer: document.getElementById("btn-add-player"),
+      topbar: document.querySelector("#screen-play .topbar"),
+      tablePanel: document.querySelector("#screen-play .table-panel"),
+      keypadPanel: document.querySelector("#screen-play .keypad-panel"),
       topStatus: document.getElementById("top-status"),
       menuBtn: document.getElementById("menu-btn"),
       menu: document.getElementById("menu"),
@@ -272,6 +277,12 @@
     /** @type {string[]} */
     let setupNames = ["", ""];
     let toastTimer = 0;
+    /** Aktuell gezeigte Ausrichtung; hinkt der gewünschten während der Animation hinterher. */
+    let shownFlipped = false;
+    /** @type {null | "in" | "out"} */
+    let flipPhase = null;
+    /** @type {Animation[]} */
+    let flipAnimations = [];
     /** @type {null | { from: number, pointerId: number }} */
     let setupDrag = null;
 
@@ -733,7 +744,9 @@
     }
 
     function isViewportFlipped() {
-      return Boolean(session && session.flipView && session.flipped[facingPlayer()]);
+      // Die Siegeranzeige ist selbst beidseitig lesbar und wird nicht gedreht
+      if (!session || (session.winner != null && !session.winDismissed)) return false;
+      return Boolean(session.flipView && session.flipped[facingPlayer()]);
     }
 
     /**
@@ -742,13 +755,89 @@
      */
     function columnOrder() {
       const order = session.names.map((_, i) => i);
-      return isViewportFlipped() ? order.reverse() : order;
+      return shownFlipped ? order.reverse() : order;
+    }
+
+    function setShownFlipped(flipped) {
+      shownFlipped = flipped;
+      els.viewport.classList.toggle("flipped", flipped);
+    }
+
+    /** Bricht eine laufende Animation ab und zeigt die richtige Ausrichtung sofort. */
+    function snapViewportFlip() {
+      const running = flipAnimations;
+      flipAnimations = [];
+      flipPhase = null;
+      running.forEach((animation) => animation.cancel());
+      setShownFlipped(isViewportFlipped());
+      els.menuFlip.setAttribute("aria-checked", session && session.flipView ? "true" : "false");
+    }
+
+    /**
+     * Eine Hälfte des Seitenwechsels: Tabelle und Keypad gleiten zur Mitte ineinander ("in")
+     * bzw. von dort wieder heraus ("out"). Der clip-path schneidet an der Mittellinie ab.
+     */
+    function playFlipPhase(phase, onDone) {
+      const previous = flipAnimations;
+      const open = {
+        transform: "translateY(0)",
+        clipPath: "inset(-60px -60px 0% -60px)",
+      };
+      const frames = (tucked, rest) => (phase === "in" ? [rest, tucked] : [tucked, rest]);
+      const timing = {
+        duration: FLIP_PHASE_MS,
+        easing: phase === "in" ? "cubic-bezier(0.5, 0, 0.9, 0.6)" : "cubic-bezier(0.1, 0.4, 0.5, 1)",
+        fill: "both",
+      };
+      flipPhase = phase;
+      const current = [
+        els.tablePanel.animate(
+          frames({ transform: "translateY(100%)", clipPath: "inset(0px 0px 100% 0px)" }, open),
+          timing
+        ),
+        els.keypadPanel.animate(
+          frames(
+            { transform: "translateY(-100%)", clipPath: "inset(100% 0px 0px 0px)" },
+            { transform: "translateY(0)", clipPath: "inset(0% -60px -60px -60px)" }
+          ),
+          timing
+        ),
+        els.topbar.animate(frames({ opacity: 0 }, { opacity: 1 }), timing),
+      ];
+      flipAnimations = current;
+      previous.forEach((animation) => animation.cancel());
+      current[0].onfinish = () => {
+        if (flipAnimations === current) onDone();
+      };
     }
 
     function applyViewportFlip() {
-      const shouldFlip = isViewportFlipped();
-      els.viewport.classList.toggle("flipped", shouldFlip);
       els.menuFlip.setAttribute("aria-checked", session && session.flipView ? "true" : "false");
+      if (flipPhase || isViewportFlipped() === shownFlipped) return;
+      const animate =
+        els.play.classList.contains("active") &&
+        !(session.winner != null && !session.winDismissed) &&
+        typeof els.tablePanel.animate === "function" &&
+        !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!animate) {
+        snapViewportFlip();
+        renderTable();
+        return;
+      }
+      playFlipPhase("in", () => {
+        // Unsichtbarer Moment in der Mitte: Ausrichtung und Spaltenfolge wechseln
+        els.keys.querySelectorAll(".pressed").forEach((key) => key.classList.remove("pressed"));
+        setShownFlipped(isViewportFlipped());
+        renderTable();
+        playFlipPhase("out", () => {
+          const finished = flipAnimations;
+          flipAnimations = [];
+          flipPhase = null;
+          finished.forEach((animation) => animation.cancel());
+          // Falls inzwischen wieder der andere Spieler dran ist (z. B. Rückgängig)
+          applyViewportFlip();
+        });
+      });
     }
 
     function showToast(message) {
@@ -1192,7 +1281,10 @@
       if (dual) els.winLineFlip.textContent = text;
       const wasOpen = els.winOverlay.classList.contains("open");
       els.winOverlay.classList.add("open");
-      els.viewport.classList.remove("flipped");
+      if (flipPhase) {
+        snapViewportFlip();
+        renderTable();
+      }
       if (!wasOpen) startConfetti();
     }
 
@@ -1211,7 +1303,6 @@
       saveSession();
       els.winOverlay.classList.remove("open");
       stopConfetti();
-      applyViewportFlip();
       renderChrome();
     }
 
@@ -1274,6 +1365,7 @@
       };
       saveSession();
       saveViewPrefs();
+      snapViewportFlip();
       showScreen("play");
       renderAll();
     }
@@ -1281,14 +1373,14 @@
     function resumeOrSetup() {
       session = loadSession();
       if (session) {
+        snapViewportFlip();
         showScreen("play");
         renderAll();
       } else {
         setupNames = ["", ""];
         renderSetupFields();
         showScreen("setup");
-        els.viewport.classList.remove("flipped");
-        els.menuFlip.setAttribute("aria-checked", "false");
+        snapViewportFlip();
         const first = document.getElementById("name-0");
         if (first) first.focus();
       }
@@ -1299,8 +1391,6 @@
       session.flipView = !session.flipView;
       saveSession();
       saveViewPrefs();
-      applyViewportFlip();
-      syncWinOverlay();
       renderAll();
       closeMenu();
       showToast(
@@ -1587,8 +1677,7 @@
       endSetupDrag();
       renderSetupFields();
       showScreen("setup");
-      els.viewport.classList.remove("flipped");
-      els.menuFlip.setAttribute("aria-checked", "false");
+      snapViewportFlip();
       els.overlay.classList.remove("open");
       els.winOverlay.classList.remove("open");
       stopConfetti();
@@ -1942,6 +2031,8 @@
         const btn = event.target.closest("button[data-key]");
         if (!btn || !session) return;
         event.preventDefault();
+        // Solange die Tasten wegfahren, keine Eingaben für den nächsten Spieler annehmen
+        if (flipPhase === "in") return;
         btn.classList.add("pressed");
         handleKey(btn.dataset.key);
       },
@@ -1962,7 +2053,7 @@
 
     els.tbody.addEventListener("pointerup", (event) => {
       const cell = event.target.closest("td.score-cell[data-player]");
-      if (!cell || !session || cell.dataset.draft === "1") return;
+      if (!cell || !session || flipPhase === "in" || cell.dataset.draft === "1") return;
       const player = Number(cell.dataset.player);
       const row = Number(cell.dataset.row);
       if (!Number.isInteger(player) || !Number.isInteger(row)) return;

@@ -78,7 +78,6 @@ button, a, .keys, .score-cell {
   overflow: hidden;
   display: flex;
   justify-content: center;
-  transition: transform 0.2s ease;
   transform-origin: center center;
 }
 
